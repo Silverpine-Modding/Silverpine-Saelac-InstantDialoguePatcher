@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>NativeDialogueFixture</AssemblyName>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <Target Name="RequireLocalNativeFixture" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)NativeCoroutine.cs')"
+           Text="Generate the local native coroutine fixture with Tests/Run-Tests.ps1 before building tests. See Tests/README.md." />
+  </Target>
+</Project>

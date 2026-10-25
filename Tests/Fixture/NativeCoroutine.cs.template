@@ -1,0 +1,148 @@
+// Test doubles only. Run-Tests.ps1 inserts the user's local native coroutine
+// into an ignored generated fixture; game source is not distributed.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using TMPro;
+using UnityEngine;
+
+public class DialogBox
+{
+    private readonly TextMeshProUGUI textElement = new();
+    private readonly GameObject spinner = new();
+    private readonly GameObject optionsRoot = new();
+    private readonly AudioSource audioSource = new();
+    private readonly AudioClip notificationAudioClip = new();
+    public bool isAnimatingText;
+    private int showCalls;
+    private bool downEnabled;
+    private void HideButtons(bool hidePageArrows) { downEnabled = false; }
+    private void ShowButtons()
+    {
+        showCalls++;
+        downEnabled = textElement.pageToDisplay < textElement.textInfo.pageCount;
+    }
+
+    /* LOCAL_NATIVE_COROUTINE */
+
+    public static string Run(string text, bool instant, string npcName, bool hideAndShowButtons)
+    {
+        NeuralNPC.currentActiveDialogNeuralNPC = npcName == "" ? null : new NeuralNPC(npcName);
+        var box = new DialogBox { isAnimatingText = true };
+        box.textElement.pageToDisplay = 4; // A preceding response may be on a later page.
+        box.textElement.PageWrites.Clear();
+        int callbacks = 0, callbackPage = -1, callbackPages = -1;
+        string callbackText = "";
+        IEnumerator routine = box.AnimateText(text, hideAndShowButtons, () =>
+        {
+            callbacks++;
+            callbackPage = box.textElement.pageToDisplay;
+            callbackPages = box.textElement.textInfo.pageCount;
+            callbackText = box.textElement.text;
+        }, instant);
+        var waits = new List<string>();
+        bool firstMove = routine.MoveNext();
+        string firstText = box.textElement.text;
+        bool more = firstMove;
+        while (more)
+        {
+            if (waits.Count > 100000) throw new Exception("Coroutine did not finish.");
+            waits.Add(routine.Current is WaitForSecondsRealtime pause
+                ? "Seconds:" + pause.Seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : routine.Current?.GetType().Name ?? "Frame");
+            box.textElement.CalculateLayout(); // Simulated end-of-frame TMP layout.
+            more = routine.MoveNext();
+        }
+        (routine as IDisposable)?.Dispose();
+        return JsonSerializer.Serialize(new
+        {
+            Text = box.textElement.text, FirstText = firstText, FirstMove = firstMove,
+            Page = box.textElement.pageToDisplay, Pages = box.textElement.textInfo.pageCount,
+            PageWrites = box.textElement.PageWrites,
+            LayoutCalls = box.textElement.LayoutCalls, ShowCalls = box.showCalls,
+            DownEnabled = box.downEnabled, Callbacks = callbacks, CallbackPage = callbackPage,
+            CallbackPages = callbackPages, CallbackText = callbackText,
+            Animating = box.isAnimatingText, Spinner = box.spinner.Active,
+            Interactable = box.optionsRoot.GetComponent<CanvasGroup>().interactable,
+            LineSpacing = box.textElement.lineSpacing,
+            Plays = box.audioSource.Plays, OneShots = box.audioSource.OneShots, Waits = waits
+        });
+    }
+}
+
+public sealed class NeuralNPC : UnityEngine.Object
+{
+    public static NeuralNPC currentActiveDialogNeuralNPC;
+    private readonly string name;
+    public NeuralNPC(string name) { this.name = name; }
+    public string GetFinalName() => name;
+}
+
+namespace UnityEngine
+{
+    public class Object
+    {
+        public static bool operator ==(Object left, Object right) => ReferenceEquals(left, right);
+        public static bool operator !=(Object left, Object right) => !ReferenceEquals(left, right);
+        public override bool Equals(object obj) => ReferenceEquals(this, obj);
+        public override int GetHashCode() => base.GetHashCode();
+    }
+    public sealed class GameObject
+    {
+        public bool Active = true;
+        private readonly CanvasGroup group = new();
+        public GameObject gameObject => this;
+        public void SetActive(bool value) => Active = value;
+        public T GetComponent<T>() => (T)(object)group;
+    }
+    public sealed class CanvasGroup { public bool interactable = true; }
+    public sealed class AudioClip { }
+    public sealed class AudioSource
+    {
+        public int Plays, OneShots;
+        public void Play() => Plays++;
+        public void PlayOneShot(AudioClip clip) => OneShots++;
+    }
+    public sealed class WaitForSecondsRealtime
+    {
+        public float Seconds;
+        public WaitForSecondsRealtime(float seconds) { Seconds = seconds; }
+    }
+    public sealed class WaitUntil { public WaitUntil(Func<bool> predicate) { } }
+    public enum KeyCode { O, K }
+    public static class Input
+    {
+        public static bool anyKey => false;
+        public static bool GetKeyDown(KeyCode key) => true;
+    }
+}
+
+namespace TMPro
+{
+    public sealed class TMP_TextInfo { public int pageCount = 1; }
+    public class TMP_Text
+    {
+        public virtual string text { get; set; } = "";
+        public float lineSpacing { get; set; }
+        public TMP_TextInfo textInfo { get; } = new();
+        private int page = 1;
+        public List<int> PageWrites { get; } = new();
+        public int LayoutCalls { get; private set; }
+        public int pageToDisplay
+        {
+            get => page;
+            set { page = Math.Max(1, value); PageWrites.Add(page); }
+        }
+        // This is a page-count test double, not Unity's layout engine.
+        public void CalculateLayout() => textInfo.pageCount = Math.Max(1, (text.Length + 99) / 100);
+        public virtual void ForceMeshUpdate(bool ignoreActiveState = false, bool forceTextReparsing = false)
+        {
+            LayoutCalls++;
+            CalculateLayout();
+        }
+    }
+    public sealed class TextMeshProUGUI : TMP_Text { }
+}

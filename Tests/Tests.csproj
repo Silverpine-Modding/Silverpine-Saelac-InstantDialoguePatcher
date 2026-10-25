@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <GameRoot Condition="'$(GameRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..</GameRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Fixture\**\*.cs" />
+    <ProjectReference Include="..\InstantDialoguePatcher.csproj" />
+    <ProjectReference Include="Fixture\Fixture.csproj" ReferenceOutputAssembly="false" />
+    <Reference Include="Mono.Cecil">
+      <HintPath>$(GameRoot)\BepInEx\core\Mono.Cecil.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

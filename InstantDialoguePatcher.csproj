@@ -2,14 +2,16 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <AssemblyName>InstantDialoguePatcher</AssemblyName>
-    <Version>1.0.4</Version>
+    <Version>1.1.0</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
+    <GameRoot Condition="'$(GameRoot)' == ''">$(MSBuildThisFileDirectory)..\..</GameRoot>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="Tests\**\*.cs" />
     <Reference Include="Mono.Cecil">
-      <HintPath>..\..\BepInEx\core\Mono.Cecil.dll</HintPath>
+      <HintPath>$(GameRoot)\BepInEx\core\Mono.Cecil.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

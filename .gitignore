@@ -31,6 +31,9 @@ saves/
 backups/
 *.Backups/
 
+# Locally generated regression fixture containing game-owned source
+Tests/Fixture/NativeCoroutine.cs
+
 # Operating-system metadata
 .DS_Store
 Thumbs.db
