@@ -8,7 +8,7 @@ using Mono.Cecil.Cil;
 if (args.Length != 2) throw new ArgumentException("Expected <game-root> <local-DialogBox.cs>; use Tests/Run-Tests.ps1.");
 string root = Path.GetFullPath(args[0]);
 string project = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
-string fixturePath = Path.Combine(project, "Tests", "Fixture", "bin", "Release", "net9.0", "NativeDialogueFixture.dll");
+string fixturePath = Path.Combine(project, "Tests", "Fixture", "bin", "Release", "netstandard2.0", "NativeDialogueFixture.dll");
 int checks = 0;
 void Check(bool valid, string message)
 {
@@ -18,16 +18,16 @@ void Check(bool valid, string message)
 
 string ExtractMethod(string source, string endMarker)
 {
-    int start = source.IndexOf("private IEnumerator AnimateText(", StringComparison.Ordinal);
-    if (start < 0) throw new Exception("Could not find native coroutine source.");
+    int start = source.IndexOf("public void DisplayText(string text,", StringComparison.Ordinal);
+    if (start < 0) throw new Exception("Could not find native DisplayText source.");
     int end = source.IndexOf(endMarker, start, StringComparison.Ordinal);
-    if (start < 0 || end < 0) throw new Exception("Could not extract native coroutine source.");
+    if (end < 0) throw new Exception("Could not extract native coroutine source.");
     return source[start..end].Replace("\r\n", "\n").Trim();
 }
 string exported = File.ReadAllText(Path.GetFullPath(args[1]));
 string fixtureSource = File.ReadAllText(Path.Combine(project, "Tests", "Fixture", "NativeCoroutine.cs"));
-Check(ExtractMethod(exported, "public async void SendInput()") == ExtractMethod(fixtureSource, "public static string Run("),
-    "fixture contains the exact original AnimateText method");
+Check(ExtractMethod(exported, "public async void SendInput()") == ExtractMethod(fixtureSource, "public static object Run("),
+    "fixture contains the exact original DisplayText and AnimateText methods");
 
 using var fixture = AssemblyDefinition.ReadAssembly(fixturePath);
 Patcher.Patch(fixture);
@@ -40,8 +40,8 @@ Assembly originalAssembly = originalContext.LoadFromAssemblyPath(fixturePath);
 Assembly patchedAssembly = patchedContext.LoadFromStream(fixtureBytes);
 MethodInfo originalRun = originalAssembly.GetType("DialogBox")!.GetMethod("Run")!;
 MethodInfo patchedRun = patchedAssembly.GetType("DialogBox")!.GetMethod("Run")!;
-JsonElement Run(MethodInfo method, string input, bool instant, string name, bool show) =>
-    JsonSerializer.Deserialize<JsonElement>((string)method.Invoke(null, new object[] { input, instant, name, show })!);
+JsonElement Run(MethodInfo method, string? input, bool instant, string name, bool show) =>
+    JsonSerializer.SerializeToElement(method.Invoke(null, new object?[] { input, instant, name, show }));
 string Prefix(string name) => "<font=\"CinzelDecorative-Regular SDF\">" + name + ":</font> ";
 string[] lines =
 {
@@ -57,6 +57,12 @@ string[] lines =
     Prefix("Lenora") + "***",
     "Lenora: No special font prefix here.",
     Prefix("Someone Else") + "Different active speaker.",
+    Prefix("Lenora"),
+    Prefix("Lenora") + "🧭 *café* 𝄞 e\u0301\r\n<<tag>>**",
+    Prefix("Lenora") + "<b>*one*</b>*another*<color=blue>***</color>",
+    "No prefix *and no closing tag <color=#aa2233",
+    new string('x', 100),
+    new string('x', 101),
     "",
     Prefix("Lenora") + string.Concat(Enumerable.Repeat("*Action.* A longer response with punctuation!\n", 100))
 };
@@ -72,12 +78,56 @@ foreach (string input in lines)
     Check(after.GetProperty("Page").GetInt32() == 1 && after.GetProperty("CallbackPage").GetInt32() == 1, "first page before callback");
     Check(after.GetProperty("PageWrites").EnumerateArray().All(page => page.GetInt32() == 1), "no automatic page advancement");
     Check(after.GetProperty("LayoutCalls").GetInt32() == 1, "exactly one final layout update");
+    Check(after.GetProperty("TextWrites").GetInt32() <= 3, "at most clear, speaker prefix and completed reply");
     Check(after.GetProperty("Plays").GetInt32() == 0 && after.GetProperty("OneShots").GetInt32() == 0, "no burst of character sounds or extra notification");
     Check(after.GetProperty("Callbacks").GetInt32() == 1 && !after.GetProperty("Animating").GetBoolean(), "completion state and callback");
-    if (input.Length > 100)
-        Check(after.GetProperty("DownEnabled").GetBoolean() && after.GetProperty("CallbackPages").GetInt32() > 1, "page count ready before controls/callback");
+    int pages = (before.GetProperty("Text").GetString()!.Length + 99) / 100;
+    Check(after.GetProperty("DownEnabled").GetBoolean() == (pages > 1) &&
+        after.GetProperty("CallbackPages").GetInt32() == pages, "page count ready before controls/callback");
 }
-Console.WriteLine("PASS: native NPC output matched for 14 cases (Lenora, rich text, emotes, gold sprite, languages, long text).");
+Console.WriteLine($"PASS: native NPC output matched for {lines.Length} cases (Lenora, rich text, emotes, gold sprite, languages, long text).");
+
+var api = patchedRun.DeclaringType!;
+Check((bool)api.GetMethod("Navigation")!.Invoke(null, null)!,
+    "inactive label, manual navigation and long-to-short or empty transitions");
+Check((string)api.GetMethod("NestedTurn")!.Invoke(null, null)! == "first;second;popup;1;last",
+    "completion sees its own input callback and cannot overwrite a nested turn or popup handle");
+foreach (bool instant in new[] { false, true })
+{
+    var missing = Run(patchedRun, null, instant, "", false);
+    Check(missing.GetRawText() == Run(patchedRun, "", instant, "", false).GetRawText(),
+        "null response completes as empty text without stranding controls");
+}
+var measure = api.GetMethod("Measure")!.CreateDelegate<Action<string>>();
+long Allocations(int length)
+{
+    string input = string.Concat(Enumerable.Repeat("Hello! *smiles* ", length / 16));
+    measure(input);
+    long start = GC.GetAllocatedBytesForCurrentThread();
+    measure(input);
+    return GC.GetAllocatedBytesForCurrentThread() - start;
+}
+long small = Allocations(1024), large = Allocations(4096);
+Check(large < small * 6 && large < 1024 * 1024, "bounded, near-linear allocations on emote-heavy replies");
+Console.WriteLine($"PASS: nested turns, null replies and allocations (1024/4096 characters: {small:N0}/{large:N0} bytes).");
+
+var random = new Random(173);
+string[] fragments = { " *", "*", " ", ".", "!!", "\n", "<", ">", "<i>", "</i>", "<color=#fd2>",
+    "x", "é", "あ", "Я", "🧭", "\t", "™", "\r\n", "<sprite=1>" };
+for (int n = 0; n < 128; n++)
+{
+    string name = n % 3 == 0 ? "" : "Lenora";
+    string line = (n % 2 == 0 ? Prefix("Lenora") : "") +
+        string.Concat(Enumerable.Range(0, n).Select(_ => fragments[random.Next(fragments.Length)]));
+    bool show = n % 5 != 0;
+    var native = Run(originalRun, line, false, name, show);
+    var instant = Run(patchedRun, line, false, name, show);
+    Check(native.GetProperty("Text").GetString() == instant.GetProperty("Text").GetString() &&
+        native.GetProperty("LineSpacing").GetDouble() == instant.GetProperty("LineSpacing").GetDouble() &&
+        instant.GetProperty("ShowCalls").GetInt32() == (show ? 1 : 0) &&
+        !instant.GetProperty("FirstMove").GetBoolean(), $"mixed markup case {n}");
+}
+Console.WriteLine("PASS: 128 deterministic mixed-markup and Unicode cases.");
 
 foreach (string name in new[] { "", "Lenora" })
 foreach (string input in new[] { "2 * 3 = 6", "literal ** stars *", "A popup with <b>rich text</b>.", "Type \"OK\" to acknowledge this message.", "" })
@@ -105,24 +155,75 @@ Check(!gameMethod.Body.Instructions.Any(instruction => instruction.OpCode.Operan
     "short branch ranges cannot overflow");
 Check(gameMethod.Body.Instructions.Count(instruction => instruction.Operand is MethodReference method && method.Name == "ForceMeshUpdate") == 1,
     "one mesh update in actual game");
-string Instructions(MethodDefinition method) => string.Join("\n", method.Body.Instructions.Select(instruction => instruction.ToString()));
-string beforeReapply = Instructions(gameMethod);
-bool rejected = false;
-try { Patcher.Patch(reread); } catch (InvalidOperationException) { rejected = true; }
-Check(rejected && Instructions(gameMethod) == beforeReapply, "duplicate patch rejected before mutation");
+MethodDefinition Display(AssemblyDefinition a) => a.MainModule.GetType("DialogBox").Methods.Single(m => m.Name == "DisplayText");
+Check(gameMethod.Body.Instructions.Count(i => i.Operand is MethodReference m &&
+    m.DeclaringType.FullName == "System.Text.StringBuilder" && m.Name == "Append") == 5,
+    "both game loops use buffered appends");
+Check(!reread.MainModule.AssemblyReferences.Any(a => a.Name is "InstantDialoguePatcher" or "System.Private.CoreLib"),
+    "no patcher or host runtime dependencies injected into game");
+Check(Display(reread).Body.Instructions.Single(i => i.OpCode == OpCodes.Stfld &&
+    i.Operand is FieldReference f && f.Name == "inputCallback").Offset <
+    Display(reread).Body.Instructions.Single(i => i.Operand is MethodReference m && m.Name == "StartCoroutine").Offset,
+    "game assigns handler before synchronous completion");
 
-using var incompatible = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "Assembly-CSharp.dll"));
-MethodDefinition incompatibleMethod = MoveNext(incompatible);
-Instruction changed = incompatibleMethod.Body.Instructions.Last(instruction => instruction.OpCode == OpCodes.Newobj &&
-    instruction.Operand is MethodReference method && method.DeclaringType.FullName == "UnityEngine.WaitForSecondsRealtime" &&
-    instruction.Offset < 0x500);
-changed.OpCode = OpCodes.Nop;
-changed.Operand = null;
-string beforeReject = Instructions(incompatibleMethod);
-rejected = false;
-try { Patcher.Patch(incompatible); } catch (InvalidOperationException) { rejected = true; }
-Check(rejected && Instructions(incompatibleMethod) == beforeReject, "unexpected coroutine rejected without partial mutation");
-Console.WriteLine("PASS: actual game patch/serialization, original instant checks, branch ranges, and compatibility guards.");
+void CheckSkipped(AssemblyDefinition assembly, string reason)
+{
+    var move = MoveNext(assembly);
+    var display = Display(assembly);
+    var originalMove = move.Body;
+    var originalDisplay = display.Body;
+    string Describe(MethodDefinition m) => string.Join("\n", m.Body.Instructions) + string.Join(",",
+        m.Body.Variables.Select(v => v.VariableType.FullName));
+    string snapshot = Describe(move) + Describe(display);
+    Patcher.Patch(assembly);
+    Check(move.Body == originalMove && display.Body == originalDisplay &&
+        snapshot == Describe(move) + Describe(display), reason + ": neither original body changed");
+}
+CheckSkipped(reread, "duplicate patch");
+void Incompatible(string reason, Action<MethodDefinition,MethodDefinition> change)
+{
+    using var altered = AssemblyDefinition.ReadAssembly(Path.Combine(root, "Silverpine_Data", "Managed", "Assembly-CSharp.dll"));
+    change(MoveNext(altered), Display(altered));
+    CheckSkipped(altered, reason);
+}
+Incompatible("missing character delay", (move, _) =>
+{
+    var delay = move.Body.Instructions.First(i => i.OpCode == OpCodes.Newobj &&
+        i.Operand is MethodReference m && m.DeclaringType.FullName == "UnityEngine.WaitForSecondsRealtime");
+    delay.OpCode = OpCodes.Nop;
+    delay.Operand = null;
+});
+Incompatible("late caller mismatch", (_, display) =>
+{
+    var handler = display.Body.Instructions.Single(i => i.Operand is FieldReference f && f.Name == "inputCallback");
+    handler.Previous.OpCode = OpCodes.Ldnull;
+});
+Incompatible("altered formatter", (move, _) =>
+{
+    var concat = move.Body.Instructions.First(i => i.Operand is MethodReference m && m.Name == "Concat");
+    concat.OpCode = OpCodes.Nop;
+    concat.Operand = null;
+});
+Incompatible("truncated caller", (_, display) =>
+{
+    var code = display.Body.Instructions;
+    while (code.Last().Operand is not MethodReference m || m.Name != "StartCoroutine") code.RemoveAt(code.Count - 1);
+});
+Incompatible("foreign branch into text append", (move, _) =>
+{
+    var code = move.Body.Instructions;
+    var getter = code.Single(i => i.Operand is MethodReference m && m.Name == "get_text");
+    var entry = code.First(i => i.OpCode == OpCodes.Switch);
+    ((Instruction[])entry.Operand)[1] = getter;
+});
+Incompatible("foreign call in skipped presentation block", (move, _) =>
+{
+    var code = move.Body.Instructions;
+    var play = code.First(i => i.Operand is MethodReference m && m.Name == "Play");
+    var hook = new MethodReference("ExternalHook", move.Module.TypeSystem.Void, move.DeclaringType);
+    move.Body.GetILProcessor().InsertAfter(play, Instruction.Create(OpCodes.Call, hook));
+});
+Console.WriteLine("PASS: real game round trip, buffered loops, callback order, duplicate and incompatible patch handling.");
 Console.WriteLine($"PASS: {checks} assertions. Unity layout/audio are test doubles; no game process was launched.");
 originalContext.Unload();
 patchedContext.Unload();

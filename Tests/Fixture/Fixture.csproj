@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net9.0</TargetFramework>
+    <!-- Same Char.ToString + String.Concat shape as the shipped Unity coroutine. -->
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
     <AssemblyName>NativeDialogueFixture</AssemblyName>
     <Optimize>true</Optimize>
   </PropertyGroup>

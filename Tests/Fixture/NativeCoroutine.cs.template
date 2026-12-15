@@ -4,13 +4,16 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using TMPro;
 using UnityEngine;
 
-public class DialogBox
+public class DialogBox : MonoBehaviour
 {
+    private Action<string> inputCallback;
+    private Coroutine animateTextCoroutine;
+    private void OpenBox() { }
+    private void DrawUpperButtons(List<UpperButtonOption> options) { }
     private readonly TextMeshProUGUI textElement = new();
     private readonly GameObject spinner = new();
     private readonly GameObject optionsRoot = new();
@@ -26,9 +29,9 @@ public class DialogBox
         downEnabled = textElement.pageToDisplay < textElement.textInfo.pageCount;
     }
 
-    /* LOCAL_NATIVE_COROUTINE */
+    /* LOCAL_NATIVE_DIALOGUE */
 
-    public static string Run(string text, bool instant, string npcName, bool hideAndShowButtons)
+    public static object Run(string text, bool instant, string npcName, bool hideAndShowButtons)
     {
         NeuralNPC.currentActiveDialogNeuralNPC = npcName == "" ? null : new NeuralNPC(npcName);
         var box = new DialogBox { isAnimatingText = true };
@@ -57,11 +60,11 @@ public class DialogBox
             more = routine.MoveNext();
         }
         (routine as IDisposable)?.Dispose();
-        return JsonSerializer.Serialize(new
+        return new
         {
             Text = box.textElement.text, FirstText = firstText, FirstMove = firstMove,
             Page = box.textElement.pageToDisplay, Pages = box.textElement.textInfo.pageCount,
-            PageWrites = box.textElement.PageWrites,
+            PageWrites = box.textElement.PageWrites, TextWrites = box.textElement.TextWrites,
             LayoutCalls = box.textElement.LayoutCalls, ShowCalls = box.showCalls,
             DownEnabled = box.downEnabled, Callbacks = callbacks, CallbackPage = callbackPage,
             CallbackPages = callbackPages, CallbackText = callbackText,
@@ -69,9 +72,58 @@ public class DialogBox
             Interactable = box.optionsRoot.GetComponent<CanvasGroup>().interactable,
             LineSpacing = box.textElement.lineSpacing,
             Plays = box.audioSource.Plays, OneShots = box.audioSource.OneShots, Waits = waits
+        };
+    }
+
+    public static void Measure(string text)
+    {
+        NeuralNPC.currentActiveDialogNeuralNPC = null;
+        var box = new DialogBox();
+        var routine = box.AnimateText(text, false);
+        if (routine.MoveNext() || box.textElement.text.Length == 0)
+            throw new Exception("Expected a complete, nonempty reply.");
+    }
+
+    public static string NestedTurn()
+    {
+        NeuralNPC.currentActiveDialogNeuralNPC = null;
+        var box = new DialogBox();
+        string log = "";
+        box.DisplayText("first", _ => log += "first;", new(), () =>
+        {
+            box.inputCallback?.Invoke("");
+            box.DisplayText("second", _ => log += "second;", new());
         });
+        box.inputCallback?.Invoke("");
+        box.DisplayText("third", null, new(), () =>
+        {
+            box.animateTextCoroutine = box.StartCoroutine(box.AnimateText("popup", false, null, true));
+        });
+        if (box.animateTextCoroutine != null) log += "popup;";
+        box.DisplayText("last", null, new());
+        return log + box.Stopped + ";" + box.textElement.text;
+    }
+
+    public static bool Navigation()
+    {
+        NeuralNPC.currentActiveDialogNeuralNPC = null;
+        var box = new DialogBox();
+        var label = box.textElement;
+        label.Active = false;
+        box.DisplayText(new string('x', 235), null, new());
+        if (label.pageToDisplay != 1 || label.textInfo.pageCount != 3 || !box.downEnabled) return false;
+        label.Active = true;
+        label.pageToDisplay++;
+        label.CalculateLayout();
+        if (label.pageToDisplay != 2) return false;
+        box.DisplayText("short", null, new());
+        if (label.pageToDisplay != 1 || label.textInfo.pageCount != 1 || box.downEnabled) return false;
+        box.DisplayText("", null, new());
+        return !box.isAnimatingText && !box.downEnabled && label.textInfo.pageCount == 0;
     }
 }
+
+public sealed class UpperButtonOption { }
 
 public sealed class NeuralNPC : UnityEngine.Object
 {
@@ -83,6 +135,13 @@ public sealed class NeuralNPC : UnityEngine.Object
 
 namespace UnityEngine
 {
+    public sealed class Coroutine { }
+    public class MonoBehaviour
+    {
+        public int Stopped;
+        protected Coroutine StartCoroutine(IEnumerator routine) => routine.MoveNext() ? new Coroutine() : null;
+        protected void StopCoroutine(Coroutine routine) => Stopped++;
+    }
     public class Object
     {
         public static bool operator ==(Object left, Object right) => ReferenceEquals(left, right);
@@ -125,7 +184,14 @@ namespace TMPro
     public sealed class TMP_TextInfo { public int pageCount = 1; }
     public class TMP_Text
     {
-        public virtual string text { get; set; } = "";
+        public bool Active = true;
+        private string valueText = "";
+        public int TextWrites { get; private set; }
+        public virtual string text
+        {
+            get => valueText;
+            set { valueText = value; TextWrites++; }
+        }
         public float lineSpacing { get; set; }
         public TMP_TextInfo textInfo { get; } = new();
         private int page = 1;
@@ -134,13 +200,14 @@ namespace TMPro
         public int pageToDisplay
         {
             get => page;
-            set { page = Math.Max(1, value); PageWrites.Add(page); }
+            set { page = value; PageWrites.Add(page); }
         }
         // This is a page-count test double, not Unity's layout engine.
-        public void CalculateLayout() => textInfo.pageCount = Math.Max(1, (text.Length + 99) / 100);
+        public void CalculateLayout() => textInfo.pageCount = (text.Length + 99) / 100;
         public virtual void ForceMeshUpdate(bool ignoreActiveState = false, bool forceTextReparsing = false)
         {
             LayoutCalls++;
+            if (!Active && !ignoreActiveState) return;
             CalculateLayout();
         }
     }
